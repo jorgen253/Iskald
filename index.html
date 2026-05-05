@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Treningsplan" />
+  <meta name="theme-color" content="#0d0d0d" />
+  <title>Treningsplan</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;700&display=swap');
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #0d0d0d; color: #f5f5f5; font-family: 'DM Mono', 'Courier New', monospace; -webkit-tap-highlight-color: transparent; }
+    button { font-family: inherit; cursor: pointer; border: none; }
+    button:active { transform: scale(0.95); }
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
+    input[type=number] { -moz-appearance: textfield; }
+    .fade-in { animation: fadeIn 0.25s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes pop { from { transform: scale(0.9); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+    .pop { animation: pop 0.3s ease; }
+    ::-webkit-scrollbar { width: 0; }
+  </style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+const STORAGE_KEY = 'treningsplan-v2';
+const WEEKS = 8;
+const WORKOUT_DAYS = [0, 3];
+const DAYS = ['Mandag','Tirsdag','Onsdag','Torsdag','Fredag'];
+
+const GROUP_COLORS = { Press:'#f1a035', Pull:'#35c8f1', Legs:'#b535f1', Arms:'#c8f135', Core:'#f13535' };
+const GROUP_NAMES  = { Press:'Pressing', Pull:'Trekk', Legs:'Ben', Arms:'Armer & Skulder', Core:'Core' };
+const GROUP_ORDER  = ['Press','Pull','Legs','Arms','Core'];
+
+const exercises = [
+  { id:'benchpress',    name:'Brystpress Maskin',  emoji:'🏋️', muscle:'Bryst / Skulder / Triceps', startReps:8,  startSets:3, group:'Press' },
+  { id:'shoulderpress', name:'Skulderpress Maskin', emoji:'🔼', muscle:'Skulder / Triceps',          startReps:8,  startSets:3, group:'Press' },
+  { id:'latpulldown',   name:'Lat Pulldown',        emoji:'🔽', muscle:'Rygg / Biceps',              startReps:8,  startSets:3, group:'Pull'  },
+  { id:'row',           name:'Sittende Ro Maskin',  emoji:'🚣', muscle:'Midtre rygg / Biceps',       startReps:10, startSets:3, group:'Pull'  },
+  { id:'legpress',      name:'Beinpress',           emoji:'🦵', muscle:'Lår / Rumpe / Hamstrings',   startReps:10, startSets:3, group:'Legs'  },
+  { id:'legcurl',       name:'Leg Curl Maskin',     emoji:'🔁', muscle:'Hamstrings',                 startReps:10, startSets:3, group:'Legs'  },
+  { id:'curl',          name:'Bicep Curls',         emoji:'💪', muscle:'Biceps',                     startReps:10, startSets:3, group:'Arms'  },
+  { id:'triceps',       name:'Triceps Pushdown',    emoji:'🔻', muscle:'Triceps',                    startReps:10, startSets:3, group:'Arms'  },
+  { id:'lateralraise',  name:'Lateral Raises',      emoji:'🦅', muscle:'Sidre deltoid',              startReps:12, startSets:3, group:'Arms'  },
+  { id:'calf',          name:'Calve Raises',        emoji:'🦶', muscle:'Legger',                     startReps:15, startSets:3, group:'Legs'  },
+  { id:'plank',         name:'Plank',               emoji:'🧱', muscle:'Core / Mage',                startReps:30, startSets:3, group:'Core', isTime:true, noWeight:true },
+];
+
+// ── State ──────────────────────────────────────────────────────────────────
+let state = {
+  setupDone: false,
+  startWeights: {},
+  week: 0,
+  activeDay: 0,
+  checked: {},
+};
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) state = { ...state, ...JSON.parse(raw) };
+  } catch(_) {}
+}
+
+function saveState() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch(_) {}
+}
+
+// ── Logic ──────────────────────────────────────────────────────────────────
+function getWeekPlan(ex, week, startWeight) {
+  const cycle       = Math.floor(week / 4);
+  const weekInCycle = week % 4;
+  const sets        = ex.startSets + Math.floor(cycle / 2);
+  const reps        = ex.isTime ? ex.startReps + weekInCycle * 10 : ex.startReps + weekInCycle * 2;
+  let weightLabel   = null;
+  if (!ex.noWeight && startWeight) {
+    const w = parseFloat(startWeight);
+    if (!isNaN(w) && w > 0) {
+      const rounded = Math.round(w * Math.pow(1.05, cycle) * 2) / 2;
+      weightLabel = rounded + ' kg';
+    }
+  }
+  return { reps, sets, weightLabel, cycle };
+}
+
+// ── Render helpers ─────────────────────────────────────────────────────────
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    Object.entries(attrs).forEach(([k, v]) => {
+      if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'className') el.className = v;
+      else el.setAttribute(k, v);
+    });
+  }
+  children.flat(Infinity).forEach(c => {
+    if (c == null || c === false) return;
+    el.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(c) : c);
+  });
+  return el;
+}
+
+function chip(text, color, highlight) {
+  return h('span', { style: {
+    background: color ? (highlight ? color+'30' : color+'18') : '#2a2a2a',
+    border: highlight ? `1px solid ${color}60` : 'none',
+    borderRadius:'5px', padding:'2px 8px', fontSize:'11px', fontWeight:'700',
+    color: color || '#f5f5f5', marginRight:'5px', display:'inline-block', marginBottom:'3px',
+  }}, text);
+}
+
+// ── Setup screen ───────────────────────────────────────────────────────────
+function renderSetup() {
+  const inputVals = { ...state.startWeights };
+
+  const checkBtn = () => {
+    const needed = exercises.filter(e => !e.noWeight);
+    const ok = needed.every(e => parseFloat(inputVals[e.id]) > 0);
+    btn.style.background = ok ? '#c8f135' : '#2a2a2a';
+    btn.style.color = ok ? '#000' : '#666';
+    btn.disabled = !ok;
+    btn.textContent = ok ? 'LAGRE OG START →' : 'Fyll inn alle vekter';
+  };
+
+  const btn = h('button', {
+    style: { width:'100%', marginTop:'8px', background:'#2a2a2a', color:'#666',
+      border:'none', borderRadius:'12px', padding:'16px',
+      fontSize:'15px', fontWeight:'700', letterSpacing:'1px', transition:'all 0.2s' },
+    onClick: () => {
+      const needed = exercises.filter(e => !e.noWeight);
+      const ok = needed.every(e => parseFloat(inputVals[e.id]) > 0);
+      if (!ok) return;
+      state.startWeights = { ...inputVals };
+      state.setupDone = true;
+      saveState();
+      render();
+    }
+  }, 'Fyll inn alle vekter');
+
+  const groups = GROUP_ORDER.map(group => {
+    const exs = exercises.filter(e => e.group === group);
+    const color = GROUP_COLORS[group];
+    const rows = exs.map(ex => {
+      if (ex.noWeight) {
+        return h('div', { style: { background:'#161616', border:'1px solid #2a2a2a', borderRadius:'12px',
+          padding:'12px 14px', display:'flex', alignItems:'center', gap:'12px', marginBottom:'8px' }},
+          h('div', { style:{ width:'36px',height:'36px',background:'#2a2a2a',borderRadius:'8px',
+            display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:'0'}}, ex.emoji),
+          h('div', { style:{flex:'1'} },
+            h('div', { style:{fontWeight:'700',fontSize:'13px'} }, ex.name),
+            h('div', { style:{color:'#666',fontSize:'11px'} }, ex.muscle)
+          ),
+          h('div', { style:{background:'#2a2a2a',color:'#666',borderRadius:'8px',padding:'5px 10px',fontSize:'11px',fontWeight:'700'} }, 'Kroppsvekt')
+        );
+      }
+      const row = h('div', { style:{ background:'#161616',
+        border:`1.5px solid ${inputVals[ex.id] ? color+'60' : '#2a2a2a'}`,
+        borderRadius:'12px', padding:'12px 14px', display:'flex', alignItems:'center',
+        gap:'12px', marginBottom:'8px', transition:'border-color 0.2s' }},
+        h('div', { style:{width:'36px',height:'36px',background:'#2a2a2a',borderRadius:'8px',
+          display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:'0'}}, ex.emoji),
+        h('div', { style:{flex:'1'} },
+          h('div', { style:{fontWeight:'700',fontSize:'13px'} }, ex.name),
+          h('div', { style:{color:'#666',fontSize:'11px'} }, ex.muscle)
+        ),
+        h('div', { style:{display:'flex',alignItems:'center',gap:'5px'} },
+          (() => {
+            const inp = h('input', { type:'number', min:'0', step:'0.5', placeholder:'0',
+              value: inputVals[ex.id] || '',
+              style:{ width:'60px', background:'#2a2a2a',
+                border:`1.5px solid ${inputVals[ex.id] ? color : 'transparent'}`,
+                borderRadius:'8px', color:'#f5f5f5', fontFamily:'inherit',
+                fontWeight:'700', fontSize:'14px', padding:'5px 7px', textAlign:'right', outline:'none' }
+            });
+            inp.addEventListener('input', e => {
+              inputVals[ex.id] = e.target.value;
+              row.style.borderColor = e.target.value ? color+'60' : '#2a2a2a';
+              inp.style.borderColor = e.target.value ? color : 'transparent';
+              checkBtn();
+            });
+            return inp;
+          })(),
+          h('span', { style:{color:'#666',fontSize:'11px',fontWeight:'700'} }, 'kg')
+        )
+      );
+      return row;
+    });
+
+    return h('div', { style:{marginBottom:'22px'} },
+      h('div', { style:{fontSize:'10px',fontWeight:'700',letterSpacing:'3px',color,
+        textTransform:'uppercase',marginBottom:'8px',display:'flex',alignItems:'center',gap:'7px'} },
+        h('span', { style:{width:'5px',height:'5px',borderRadius:'50%',background:color,display:'inline-block'} }),
+        GROUP_NAMES[group]
+      ),
+      ...rows
+    );
+  });
+
+  return h('div', { style:{minHeight:'100vh',background:'#0d0d0d',color:'#f5f5f5',
+    fontFamily:"'DM Mono','Courier New',monospace", padding:'32px 16px'} },
+    h('div', { style:{maxWidth:'480px',margin:'0 auto'} },
+      h('div', { style:{fontSize:'11px',color:'#c8f135',letterSpacing:'3px',textTransform:'uppercase',marginBottom:'6px'} }, 'Oppsett'),
+      h('div', { style:{fontSize:'24px',fontWeight:'700',marginBottom:'6px',letterSpacing:'-1px'} }, 'Hva starter du med?'),
+      h('div', { style:{color:'#666',fontSize:'13px',marginBottom:'28px',lineHeight:'1.6'} },
+        'Skriv inn startvekten for hver øvelse. Bruk en vekt du klarer 8–10 reps med — ',
+        h('span', { style:{color:'#f5f5f5'} }, 'ikke for tungt'),
+        '. Lagres automatisk på telefonen.'
+      ),
+      ...groups,
+      btn
+    )
+  );
+}
+
+// ── Main app ───────────────────────────────────────────────────────────────
+function renderMain() {
+  const { week, activeDay, checked, startWeights } = state;
+  const isWorkoutDay = WORKOUT_DAYS.includes(activeDay);
+  const doneCount = exercises.filter(e => checked[`${week}-${activeDay}-${e.id}`]).length;
+  const allDone = isWorkoutDay && doneCount === exercises.length;
+
+  // Header
+  const weekPills = Array.from({length: WEEKS}, (_, i) =>
+    h('button', { style:{
+      background: week===i ? '#c8f135' : '#2a2a2a',
+      color: week===i ? '#000' : '#666',
+      border:'none', borderRadius:'6px', padding:'3px 9px',
+      fontWeight:'700', fontSize:'11px', transition:'all 0.15s'
+    }, onClick: () => { state.week = i; state.checked = {}; saveState(); render(); }}, 'U'+(i+1))
+  );
+
+  const dayTabs = DAYS.map((d, i) => {
+    const isW = WORKOUT_DAYS.includes(i);
+    const active = activeDay === i;
+    const btn = h('button', { style:{
+      flex:'1',
+      background: active ? (isW ? '#c8f135' : '#2a2a2a') : 'transparent',
+      color: active ? (isW ? '#000' : '#f5f5f5') : '#666',
+      border: active ? 'none' : '1px solid #2a2a2a',
+      borderRadius:'8px', padding:'7px 0', fontSize:'11px',
+      fontWeight:'700', position:'relative', transition:'all 0.15s'
+    }, onClick: () => { state.activeDay = i; saveState(); render(); }},
+      d.slice(0,3).toUpperCase()
+    );
+    if (isW) {
+      const dot = h('span', { style:{position:'absolute',top:'-3px',right:'-2px',
+        width:'6px',height:'6px',background:'#c8f135',borderRadius:'50%',border:'2px solid #0d0d0d'} });
+      btn.appendChild(dot);
+    }
+    return btn;
+  });
+
+  const header = h('div', { style:{background:'#161616',borderBottom:'2px solid #c8f135',
+    padding:'18px 16px 13px',position:'sticky',top:'0',zIndex:'10'} },
+    h('div', { style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'10px'} },
+      h('div', {},
+        h('div', { style:{fontSize:'10px',color:'#c8f135',letterSpacing:'3px',textTransform:'uppercase',marginBottom:'2px'} }, 'Styrkeplan'),
+        h('div', { style:{fontSize:'20px',fontWeight:'700',letterSpacing:'-1px'} }, 'Full Kropp')
+      ),
+      h('div', { style:{display:'flex',gap:'7px',alignItems:'center'} },
+        h('button', { style:{background:'transparent',border:'1px solid #2a2a2a',color:'#666',
+          borderRadius:'8px',padding:'5px 10px',fontSize:'11px'},
+          onClick: () => { state.setupDone = false; render(); }
+        }, '✏️ Vekter'),
+        h('div', { style:{background:'#c8f135',color:'#000',borderRadius:'8px',
+          padding:'5px 12px',fontWeight:'700',fontSize:'13px'} }, 'U'+(week+1)+'/'+WEEKS)
+      )
+    ),
+    h('div', { style:{display:'flex',gap:'5px',marginBottom:'11px',flexWrap:'wrap'} }, ...weekPills),
+    h('div', { style:{display:'flex',gap:'5px'} }, ...dayTabs)
+  );
+
+  // Rest day
+  if (!isWorkoutDay) {
+    return h('div', { style:{background:'#0d0d0d',minHeight:'100vh'} },
+      header,
+      h('div', { style:{padding:'16px',maxWidth:'540px',margin:'0 auto'} },
+        h('div', { className:'fade-in', style:{background:'#161616',border:'1px solid #2a2a2a',
+          borderRadius:'16px',padding:'40px 24px',textAlign:'center',marginTop:'12px'} },
+          h('div', { style:{fontSize:'48px',marginBottom:'12px'} }, '😴'),
+          h('div', { style:{fontSize:'18px',fontWeight:'700',marginBottom:'8px'} }, 'Hviledag'),
+          h('div', { style:{color:'#666',fontSize:'13px',lineHeight:'1.7'} },
+            'Muskler vokser når du hviler.', h('br',{}), 'Spis nok protein og sov godt.')
+        )
+      )
+    );
+  }
+
+  // Workout day — exercise groups
+  const groupSections = GROUP_ORDER.map(group => {
+    const groupExs = exercises.filter(e => e.group === group);
+    const color = GROUP_COLORS[group];
+    const rows = groupExs.map(ex => {
+      const { reps, sets, weightLabel, cycle } = getWeekPlan(ex, week, startWeights[ex.id]);
+      const key = `${week}-${activeDay}-${ex.id}`;
+      const done = !!checked[key];
+
+      const chips = h('div', { style:{display:'flex',flexWrap:'wrap',marginTop:'6px'} },
+        chip(sets+' sett'),
+        chip(ex.isTime ? reps+'s' : reps+' reps'),
+        ex.noWeight
+          ? chip('Kroppsvekt', null, false)
+          : weightLabel
+            ? chip((cycle>0?'🔺 ':'')+weightLabel, color, cycle>0)
+            : null
+      );
+
+      const card = h('div', { style:{
+        background: done ? color+'15' : '#161616',
+        border: `1.5px solid ${done ? color+'80' : '#2a2a2a'}`,
+        borderRadius:'12px', padding:'12px 13px', marginBottom:'7px',
+        display:'flex', alignItems:'center', gap:'11px', cursor:'pointer', transition:'all 0.2s'
+      }, onClick: () => {
+        state.checked = { ...state.checked, [key]: !state.checked[key] };
+        saveState();
+        render();
+      }},
+        h('div', { style:{
+          fontSize:'20px', width:'38px', height:'38px',
+          display:'flex', alignItems:'center', justifyContent:'center',
+          background: done ? color : '#2a2a2a', borderRadius:'9px',
+          flexShrink:'0', color: done ? '#000' : '#f5f5f5', transition:'background 0.2s'
+        }}, done ? '✓' : ex.emoji),
+        h('div', { style:{flex:'1'} },
+          h('div', { style:{fontWeight:'700',fontSize:'13px',marginBottom:'2px'} }, ex.name),
+          h('div', { style:{color:'#666',fontSize:'11px'} }, ex.muscle),
+          chips
+        )
+      );
+      return card;
+    });
+
+    return h('div', { style:{marginBottom:'16px'} },
+      h('div', { style:{fontSize:'10px',fontWeight:'700',letterSpacing:'3px',color,
+        textTransform:'uppercase',marginBottom:'7px',display:'flex',alignItems:'center',gap:'6px'} },
+        h('span', { style:{width:'5px',height:'5px',borderRadius:'50%',background:color,display:'inline-block'} }),
+        GROUP_NAMES[group]
+      ),
+      ...rows
+    );
+  });
+
+  // Progress banner
+  const banner = h('div', { style:{background:'#c8f13512',border:'1px solid #c8f13535',
+    borderRadius:'11px',padding:'10px 13px',marginBottom:'14px',display:'flex',alignItems:'center',gap:'10px'} },
+    h('span', { style:{fontSize:'17px'} }, '📈'),
+    h('div', {},
+      h('div', { style:{fontSize:'10px',color:'#c8f135',fontWeight:'700'} },
+        'UKE '+(week+1)+' — '+(week<4?'HOLD VEKTEN, ØK REPS':'NY SYKLUS — +5% VEKT')),
+      h('div', { style:{fontSize:'10px',color:'#666',marginTop:'1px'} },
+        doneCount+'/'+exercises.length+' øvelser fullført')
+    )
+  );
+
+  // Done banner
+  const doneBanner = allDone
+    ? h('div', { className:'pop', style:{background:'#c8f135',color:'#000',borderRadius:'13px',
+        padding:'17px',textAlign:'center',marginTop:'6px',fontWeight:'700',fontSize:'15px'} },
+        '🔥 Økt fullført! Bra jobba.')
+    : null;
+
+  // Rules
+  const rules = h('div', { style:{background:'#161616',border:'1px solid #2a2a2a',
+    borderRadius:'11px',padding:'13px',marginTop:'13px'} },
+    h('div', { style:{fontSize:'10px',color:'#c8f135',fontWeight:'700',marginBottom:'8px',letterSpacing:'2px'} }, 'REGELBOK'),
+    ...['Gjør ALLE sett og reps som vist',
+       'Klarte alle reps med god form? Neste uke er det mer',
+       'Klarte du IKKE alle? Gjenta samme uke',
+       '2–3 min pause mellom tunge sett',
+       '1–2 min pause på isolasjonsøvelser'].map((r,i) =>
+      h('div', { style:{display:'flex',gap:'8px',marginBottom:'5px',alignItems:'flex-start'} },
+        h('span', { style:{color:'#c8f135',fontWeight:'700',fontSize:'10px',marginTop:'1px',flexShrink:'0'} }, (i+1)+'.'),
+        h('span', { style:{color:'#666',fontSize:'11px',lineHeight:'1.5'} }, r)
+      )
+    )
+  );
+
+  // Overview
+  const overviewRows = [
+    {l:'Uke 1',r:'3×8-10', n:'Startvekt. Finn riktig tempo.'},
+    {l:'Uke 2',r:'3×10-12',n:'Øk 2 reps per øvelse'},
+    {l:'Uke 3',r:'3×12-14',n:'Begynner å kjenne det'},
+    {l:'Uke 4',r:'3×14-15',n:'Siste uke med denne vekten'},
+    {l:'Uke 5',r:'4×8-10', n:'🔺 +5% vekt, +1 sett'},
+    {l:'Uke 6',r:'4×10-12',n:'Ny syklus i gang'},
+    {l:'Uke 7',r:'4×12-14',n:'Bygger styrke'},
+    {l:'Uke 8',r:'4×14-15',n:'Klar for ny vektøkning!'},
+  ];
+  const overview = h('div', { style:{background:'#161616',border:'1px solid #2a2a2a',
+    borderRadius:'11px',padding:'13px',marginTop:'11px',marginBottom:'30px'} },
+    h('div', { style:{fontSize:'10px',color:'#c8f135',fontWeight:'700',marginBottom:'9px',letterSpacing:'2px'} }, '8-UKERS OVERSIKT'),
+    ...overviewRows.map((row,i) =>
+      h('div', { style:{display:'flex',alignItems:'center',gap:'9px',padding:'5px 0',
+        paddingLeft: i===week?'5px':'0',
+        borderBottom: i<7?'1px solid #2a2a2a':'none',
+        background: i===week?'#c8f13510':'transparent', borderRadius:'4px'} },
+        h('span', { style:{fontSize:'10px',fontWeight:'700',color:i===week?'#c8f135':'#666',minWidth:'40px'} }, row.l),
+        h('span', { style:{fontSize:'10px',color:'#f5f5f5',minWidth:'64px',fontWeight:'600'} }, row.r),
+        h('span', { style:{fontSize:'10px',color:'#666',flex:'1'} }, row.n)
+      )
+    )
+  );
+
+  return h('div', { style:{background:'#0d0d0d',minHeight:'100vh'} },
+    header,
+    h('div', { className:'fade-in', style:{padding:'14px 14px 0',maxWidth:'540px',margin:'0 auto'} },
+      banner,
+      ...groupSections,
+      doneBanner,
+      rules,
+      overview
+    )
+  );
+}
+
+// ── Main render loop ───────────────────────────────────────────────────────
+function render() {
+  const app = document.getElementById('app');
+  app.innerHTML = '';
+  app.appendChild(state.setupDone ? renderMain() : renderSetup());
+}
+
+loadState();
+render();
+</script>
+</body>
+</html>
